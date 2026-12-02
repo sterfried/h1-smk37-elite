@@ -97,7 +97,22 @@ static volatile uint32_t pf_blocks, pf_audio, pf_audio_max, pf_block_us = 5805u;
 static uint8_t pf_ask;
 
 /* ---- the panel ------------------------------------------------------------------------------ */
-static uint32_t keys_was, btn_was;
+#if PLAT_SMK37
+/* the SMK-37's 37 keys, C3 .. C6 (plat_keys37: bit 0 = C3): h1's key k - 5, so F3 is key 0 as on the FM-1 and the
+ * five below and five above play too (core/h1.h H1_KEY_LO, H1_KEY_HI) */
+#define KEYS_N NKEYS37
+#define KEYS_FIRST (-5)
+#define KEYS_READ() plat_keys37()
+typedef uint64_t keys_t;
+#else
+#define KEYS_N NKEYS
+#define KEYS_FIRST 0
+#define KEYS_READ() plat_keys()
+typedef uint32_t keys_t;
+#endif
+typedef char keys_in_the_core[KEYS_FIRST >= H1_KEY_LO && KEYS_FIRST + KEYS_N <= H1_KEY_HI ? 1 : -1];
+static keys_t keys_was;
+static uint32_t btn_was;
 
 /* MIDI in (USB and the TRS jack): read here, in the main loop, because the core's event queue has one
  * writer and the panel is it */
@@ -147,12 +162,138 @@ static void usb_news(void)
         h1_midi(0xB0, 123, 0);
 }
 
+#if PLAT_SMK37
+/* The SMK-37's own controls (fm1-base plat.h, PLAT_SMK37), past the FM-1's:
+ *   pads        the FM-1's 16 white keys as tiles, in reading order: in STEP mode the pattern's steps (a pad moves
+ *               the step cursor there, writing on), in the layer view (PLAY held) the layers; in LOOP mode 16 notes
+ *               from C3 at each hit's velocity, the bottom row C..G, the top G#..D# (core/ui.c h1_pad)
+ *   faders      1..3 the volume of three loop layers (FADER BANK: layers 1-3, 4-6, ... 16), 4 the instrument in hand
+ *   KNOB BANK   K1..K4 on the home screen: the instrument's four live knobs, or the FX page's four (its LED lit)
+ *   FADER BANK  faders 1..3 to the next three layers (its LED lit off the first three)
+ *   < and >     the previous and the next settings page
+ *   wheels      pitch bend (MIDI's BEND range, 2 when OFF) and vibrato, as over MIDI; the pedal sustains
+ *               (fm1-base reads the pedal's rest at power-on: plug it in first). All three go out over USB MIDI
+ * A fader acts once it moves (by two steps, or to an end), so a fader left anywhere changes nothing at power-on
+ * or when its bank changes. The pads' lights: as tiles, the pattern (or the layers) in the instrument's ink as the
+ * white keys show it, the pads in use dim, the rest dark; as notes, dim with the two Cs brighter; a held pad white.
+ * plat.h's pad numbers are already in reading order (0..7 the top row, 8..15 the bottom). */
+#define FADER_SETTLE_MS 800u                     /* the analog scan's first readings come in before this */
+#define BEND_DEAD 256                            /* of 8192: the pitch wheel's rest, a little either side */
+#define BEND_STEP 32                             /* a move smaller than this is noise (out of 8192) */
+#define PAD_DIM 0x000C10u
+#define PAD_ROOT 0x00303Cu
+#define PAD_HELD 0xFFFFFFu
+#define PAD_TILE 0x060606u                       /* a step pad with nothing on it */
+static uint32_t pads_was, pad_rgb_was[NPADS];
+static int fader_was[4] = {-1, -1, -1, -1}, fbank_was, bend_was, mod_was = -1, pedal_was;
+
+static void smk_input(uint32_t btn, uint32_t btn_was_)
+{
+    uint32_t on = btn & ~btn_was_, pads = plat_pads(), hit = plat_pads_pressed(), p;
+    int i, told = 0;                             /* a bank or a layer's volume: its toast to the reader too */
+    if (on >> B_KBANK & 1u) {
+        h1_knob_bank();
+        told = 1;
+    }
+    if (on >> B_FBANK & 1u) {
+        h1_fader_bank();
+        told = 1;
+    }
+    if (on >> B_LEFT & 1u)
+        h1_page_step(-1);
+    if (on >> B_RIGHT & 1u)
+        h1_page_step(1);
+    for (p = 0; p < NPADS; p++) {                /* (a hit and its release between two frames still sounds) */
+        int was = (int)(pads_was >> p & 1u), held = (int)(pads >> p & 1u), struck = (int)(hit >> p & 1u);
+        if (struck && was) {
+            h1_pad((int)p, 0, 0);
+            was = 0;
+        }
+        if (!was && (held || struck))
+            h1_pad((int)p, 1, plat_pad_vel((int)p));
+        if (!held && (was || struck))
+            h1_pad((int)p, 0, 0);
+    }
+    pads_was = pads;
+    if (h1_banks() >> 1 != fbank_was) {          /* a new fader bank: the faders take it from where they stand */
+        fbank_was = h1_banks() >> 1;
+        for (i = 0; i < 3; i++)
+            fader_was[i] = -1;
+    }
+    if (plat_ms() >= FADER_SETTLE_MS) {
+        int b = plat_wheel(PLAT_WHEEL_PITCH), m = plat_wheel(PLAT_WHEEL_MOD), pd = plat_pedal(), d;
+        for (i = 0; i < 4; i++) {
+            int v = plat_fader(i);
+            d = v - fader_was[i];
+            if (fader_was[i] < 0)
+                fader_was[i] = v;
+            else if (d >= 2 || d <= -2 || (d && (v == 0 || v == 127))) {
+                fader_was[i] = v;
+                h1_fader(i, v);
+                told |= i < 3;                   /* (fader 4 is the instrument's volume: the ring, as EDIT + SELECT) */
+            }
+        }
+        if (b > -BEND_DEAD && b < BEND_DEAD)     /* the pitch wheel: back at rest is exactly none */
+            b = 0;
+        d = b - bend_was;
+        if (d >= BEND_STEP || d <= -BEND_STEP || (d && (b == 0 || b == 8191 || b == -8192))) {
+            bend_was = b;
+            h1_bend(b);
+        }
+        d = m - mod_was;                         /* the mod wheel as a fader: it acts once it moves */
+        if (mod_was < 0)
+            mod_was = m;
+        else if (d >= 2 || d <= -2 || (d && (m == 0 || m == 127))) {
+            mod_was = m;
+            h1_mod(m);
+        }
+        if (pd != pedal_was) {
+            pedal_was = pd;
+            h1_pedal(pd);
+        }
+    }
+    if (told && ann_on())
+        ann_say(h1_toast_now(), 0, ANN_NOW);
+}
+
+static uint32_t ink_rgb(void)                    /* the instrument's ink, full (h1's palette is RGB565) */
+{
+    uint32_t c = h1_palette()[255];
+    return (c >> 11 & 31u) * 255u / 31u << 16 | (c >> 5 & 63u) * 255u / 63u << 8 | (c & 31u) * 255u / 31u;
+}
+
+static void smk_lights(void)
+{
+    uint32_t p, lit = 0, ink = ink_rgb();
+    int tiles = h1_pad_tiles(&lit);
+    for (p = 0; p < NPADS; p++) {
+        uint32_t rgb = pads_was >> p & 1u ? PAD_HELD
+                     : tiles ? (lit >> p & 1u ? ink : (int)p < tiles ? PAD_TILE : 0u)
+                     : (p >= 8u ? p - 8u : p + 8u) % 12u == 0u ? PAD_ROOT : PAD_DIM;   /* (C3 bottom left, C4 top) */
+        if (rgb != pad_rgb_was[p]) {             /* (a frame goes out only when a colour changed) */
+            pad_rgb_was[p] = rgb;
+            plat_pad_rgb((int)p, rgb);
+        }
+    }
+}
+static uint32_t smk_button_leds(void)
+{
+    int b = h1_banks();
+    return (b & 1 ? 1u << B_KBANK : 0u) | (b >> 1 ? 1u << B_FBANK : 0u);
+}
+#else
+static void smk_input(uint32_t btn, uint32_t btn_was_) { (void)btn; (void)btn_was_; }
+static void smk_lights(void) {}
+static uint32_t smk_button_leds(void) { return 0; }
+#endif
+
 static void input(void)
 {
-    uint32_t keys = plat_keys(), btn = plat_buttons(), k;
-    for (k = 0; k < NKEYS; k++)
+    keys_t keys = KEYS_READ();
+    uint32_t btn = plat_buttons(), k;
+    for (k = 0; k < KEYS_N; k++)
         if ((keys ^ keys_was) >> k & 1u)
-            h1_key((int)k, (int)(keys >> k & 1u));
+            h1_key((int)k + KEYS_FIRST, (int)(keys >> k & 1u));
     for (k = 0; k < NB; k++)
         if ((btn ^ btn_was) >> k & 1u)
             h1_button((int)k, (int)(btn >> k & 1u));       /* B_* and H1_BTN_* are the same order */
@@ -161,6 +302,7 @@ static void input(void)
         if (d)
             h1_encoder((int)k, (int)d);
     }
+    smk_input(btn, btn_was);
     keys_was = keys;
     btn_was = btn;
     midi_in();
@@ -258,7 +400,8 @@ static void midi_send(uint8_t status, uint8_t d1, uint8_t d2)
 #define RING_PAGE 256u
 #define RING_FULL RING_SLOT_BYTES        /* (a slot's fill: no more records go in until it is erased) */
 typedef char loop_fits_a_slot[H1_LOOP_MAX + H1_SONG_MAX <= RING_SLOT_BYTES - RING_BODY ? 1 : -1];
-typedef char ring_in_the_data_area[RING_BASE >= PLAT_DATA_LO ? 1 : -1];
+typedef char ring_in_the_data_area[RING_BASE >= PLAT_DATA_LO &&
+                                   RING_BASE + RING_SLOTS * RING_SLOT_BYTES <= PLAT_DATA_HI ? 1 : -1];
 
 static struct {
     int cur;                             /* the slot that holds the loop, -1 none */
@@ -282,7 +425,7 @@ static int ring_force;                   /* a loop from OBJ_LOOP: into the ring,
 
 static uint32_t ring_off(int slot) { return RING_BASE + (uint32_t)slot * RING_SLOT_BYTES; }
 static uint32_t ring_pages(uint32_t n) { return (n + RING_PAGE - 1u) & ~(RING_PAGE - 1u); }
-static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t ring_rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
 static uint32_t crc32_run(uint32_t c, const uint8_t *p, uint32_t n)   /* c: ~0 to start, ~ of it at the end */
@@ -316,17 +459,17 @@ static uint32_t ring_scan(int slot, uint32_t *at, uint32_t *len, uint32_t *seq)
         return RING_FULL;
     while (o + RING_BODY <= RING_SLOT_BYTES) {
         const uint8_t *h = s + o;
-        m = rd32(h);
+        m = ring_rd32(h);
         if (m == 0xFFFFFFFFu)                        /* no header: the rest erased is room; else a cut-off save */
             return ring_blank(h, RING_SLOT_BYTES - o) ? o : RING_FULL;
-        n = rd32(h + 8);
+        n = ring_rd32(h + 8);
         if ((m != RING_MAGIC && m != RING_DEAD) || n > RING_MAX || o + RING_BODY + ring_pages(n) > RING_SLOT_BYTES)
             return RING_FULL;
-        if (m == RING_MAGIC && n >= 12u && crc32_of(h + RING_BODY, n) == rd32(h + 12)
-            && (*len == 0 || (int32_t)(rd32(h + 4) - *seq) > 0)) {
+        if (m == RING_MAGIC && n >= 12u && crc32_of(h + RING_BODY, n) == ring_rd32(h + 12)
+            && (*len == 0 || (int32_t)(ring_rd32(h + 4) - *seq) > 0)) {
             *at = o;
             *len = n;
-            *seq = rd32(h + 4);
+            *seq = ring_rd32(h + 4);
         }
         o += RING_BODY + ring_pages(n);
     }
@@ -417,8 +560,8 @@ static void ring_step(void)
             ring.fill[ring.to] = ring.to_at + RING_BODY + ring_pages(ring.len);
             if (plat_data_write(off, head, sizeof head) == 0) {
                 const uint8_t *h = plat_data(off);
-                if (h && rd32(h) == RING_MAGIC && rd32(h + 8) == ring.len
-                    && crc32_of(h + RING_BODY, ring.len) == rd32(h + 12)) {
+                if (h && ring_rd32(h) == RING_MAGIC && ring_rd32(h + 8) == ring.len
+                    && crc32_of(h + RING_BODY, ring.len) == ring_rd32(h + 12)) {
                     ring.cur = ring.to;
                     ring.cur_at = ring.to_at;
                     ring.seq++;
@@ -492,6 +635,9 @@ void app_init(void)
     uint32_t size;
     int n;
     h1_init(44100);
+#if PLAT_SMK37
+    h1_panel_keys(KEYS_FIRST, KEYS_FIRST + KEYS_N - 1);    /* C3..C6: KOI's pond spans them */
+#endif
     h1_while_drawing(send_some);
     h1_midi_out(midi_send);
     h1_usb_host_fn(usb_host);
@@ -575,8 +721,13 @@ void app_panic(void) { h1_midi(0xB0, 123, 0); }
  *
  * The panel's clock: M-VAVE's firmware runs it at 12 MHz, fm1-base at 60 (about 44 measured). SETUP's SCREEN:
  * AUTO and FAST are 60, SAFE is 12 for a screen that shows noise. (0.3.1's AUTO was 12 on the FM-1s with the
- * newer flash chip, the UC25HQ80: a busy picture then took three times as long to send, 0.3.2.) */
-#ifndef PLAT_HOST
+ * newer flash chip, the UC25HQ80: a busy picture then took three times as long to send, 0.3.2.)
+ *
+ * The SMK-37 (PLAT_SMK37): none of this setup. Its panel keeps fm1-base's bare init, the one its board layer was
+ * checked with on an Elite, until it is known to want the FM-1's register values; SETUP's SCREEN still sets the
+ * clock. */
+#define SCR_SLOW 4u                        /* 12 MHz, M-VAVE's own */
+#if !defined PLAT_HOST && !PLAT_SMK37
 static const uint8_t SCR_SEQ[] = {         /* command, count, the bytes; command 0: wait that many ms */
     0x28, 0, 0x00, 100,                      /* DISPOFF */
     0x11, 0, 0x00, 120,                      /* SLPOUT */
@@ -598,9 +749,6 @@ static const uint8_t SCR_SEQ[] = {         /* command, count, the bytes; command
     0x21, 0,                                 /* INVON */
     0x13, 0,                                 /* NORON */
 };
-#define SCR_SLOW 4u                        /* 12 MHz, M-VAVE's own */
-static int scr_speed = -1;
-
 static void scr_setup(void)
 {
     uint32_t r, i;
@@ -618,6 +766,12 @@ static void scr_setup(void)
     }
     lcd_sync();
 }
+#else
+static void scr_setup(void) {}
+#endif
+
+#ifndef PLAT_HOST
+static int scr_speed = -1;
 
 static void scr_clock(void)                /* SETUP's SCREEN, whenever it changes */
 {
@@ -629,7 +783,6 @@ static void scr_clock(void)                /* SETUP's SCREEN, whenever it change
     fm1_lcd_baud(slow ? SCR_SLOW : LCD_BAUD);
 }
 #else
-static void scr_setup(void) {}
 static void scr_clock(void) {}
 #endif
 
@@ -642,7 +795,17 @@ void app_splash(void)
 #endif
 }
 
-void app_ui_init(void) { lcd_fill(0, 0, 240, 240, 0); }
+void app_ui_init(void)
+{
+    lcd_fill(0, 0, 240, 240, 0);
+#if PLAT_SMK37
+    static int intro_shown;                      /* the opening once a power-on (core/ui.c h1_intro), on the black */
+    if (!intro_shown) {                          /* the splash left: no cream paper before it */
+        intro_shown = 1;
+        h1_intro();
+    }
+#endif
+}
 
 static void ex_step(void);
 static uint32_t dirty_ms;                   /* when the state was first waiting to be saved, with no note sounding */
@@ -671,7 +834,8 @@ void app_frame(void)
     if (US(t1 - t0) > pf.draw_max) pf.draw_max = US(t1 - t0);
     if (US(t2 - t1) > pf.send_max) pf.send_max = US(t2 - t1);
     plat_glow(1);
-    plat_leds(h1_button_leds(), h1_key_leds());
+    plat_leds(h1_button_leds() | smk_button_leds(), h1_key_leds());
+    smk_lights();
     speak();
     /* the state's save erases flash, which stalls the sound for a moment: only when nothing is sounding. The
      * loop goes into its ring a page a frame, playing or not (ring_step). */
@@ -868,6 +1032,7 @@ static void say_perf(void)
 static void speak(void)
 {
     static int inst_was = -1, algo_was = -1, page_was = -1, lay_was = -1, val_was[H1_NENC];
+    static int kbank_was;                                   /* (KNOB BANK: the four changed with it, not said) */
     char t[96], *d, *end = t + sizeof t - 1;
     int inst = h1_instrument(), algo = h1_algorithm(), page = h1_page(), lay = h1_layers(), k, quiet = 0;
     if (ann_on()) {
@@ -893,6 +1058,8 @@ static void speak(void)
             ann_say(t, 0, quiet ? 0 : ANN_NOW);
             quiet = 1;
         }
+        if ((h1_banks() & 1) != kbank_was)
+            quiet = 1;
         for (k = 0; k < H1_NENC; k++) {
             const char *name = 0, *text = 0;
             int v = h1_control(k, 0, 0, &name, &text);
@@ -909,6 +1076,7 @@ static void speak(void)
     algo_was = algo;
     page_was = page;
     lay_was = lay;
+    kbank_was = h1_banks() & 1;
     if (pf_ask) {
         pf_ask = 0;
         if (ann_on())

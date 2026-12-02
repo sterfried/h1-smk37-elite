@@ -10,7 +10,12 @@
 
 #define H1_W 240
 #define H1_H 240
-#define H1_NKEYS 27              /* F3 .. G5 */
+#define H1_NKEYS 27              /* F3 .. G5: the FM-1's keys, and the ones the layer view and the key LEDs use */
+/* the keys h1_key plays: H1_KEY_LO .. H1_KEY_HI - 1, key 0 = F3. The FM-1 sends 0 .. H1_NKEYS - 1; a 37-key board
+ * (the SMK-37, C3 .. C6) sends -5 .. 31 */
+#define H1_KEY_LO (-5)
+#define H1_KEY_HI 32
+#define H1_NPADS 16              /* a bigger panel's pads (the SMK-37): h1_pad */
 
 /* the panel, in fm1-base's order (plat.h B_* and EN_*) so the device port is a pass-through */
 enum { H1_BTN_FX, H1_BTN_SEL, H1_BTN_ENV, H1_BTN_LFO, H1_BTN_EDIT, H1_BTN_GLO, H1_BTN_HOME, H1_BTN_SAVE,
@@ -20,7 +25,27 @@ enum { H1_ENC_SELECT, H1_ENC_ALGO, H1_ENC_PRESET, H1_ENC_K1, H1_ENC_K2, H1_ENC_K
 void h1_init(uint32_t sample_rate);
 
 /* main loop side */
-void h1_key(int key, int down);                  /* key 0 = F3 */
+void h1_key(int key, int down);                  /* key 0 = F3, H1_KEY_LO .. H1_KEY_HI - 1 */
+/* a bigger panel's extras (the SMK-37; the FM-1 never calls them) */
+void h1_pad(int pad, int down, int vel);         /* pad 0..15 in reading order (0..7 the top row): the layer view's
+                                                  * tiles while PLAY is held, the steps in STEP mode, else a note
+                                                  * from C3 (the bottom row C..G, the top G#..D#) at vel 1..127 */
+int h1_pad_tiles(uint32_t *lit);                 /* the pads as tiles (steps, layers): how many are in use, 0 when
+                                                  * they are notes; lit: bit t, as the white keys show them */
+void h1_page_step(int d);                        /* < and >: the previous or next settings page */
+void h1_panel_keys(int lo, int hi);              /* the panel's keys, as h1_key numbers them (the FM-1's 0..26 unless
+                                                  * told: the SMK-37's -5..31): pictures laid out by the keyboard span it */
+void h1_fader(int fader, int value);             /* 0..127: faders 0..2 the volume of layers 3 * bank + 1 .. + 3,
+                                                  * fader 3 the instrument in hand's */
+void h1_knob_bank(void);                         /* K1..K4 on the home screen: the live knobs <-> the FX page */
+void h1_fader_bank(void);                        /* faders 1..3 to the next three layers, round */
+int h1_banks(void);                              /* bit 0: K1..K4 on FX; bits 1..: the fader bank */
+void h1_bend(int value);                         /* the panel's pitch wheel, -8192..8191: over MIDI's BEND range (2 when
+                                                  * it is OFF: that setting is for MIDI in), and out as pitch bend */
+void h1_mod(int value);                          /* the panel's mod wheel, 0..127: vibrato, as CC 1; out as CC 1 */
+void h1_pedal(int down);                         /* the panel's sustain pedal; out as CC 64 */
+void h1_intro(void);                             /* the opening: "handy-1" folds into "h1" (about 2.6 s; a key,
+                                                  * pad, button or encoder ends it), then the instrument's name */
 void h1_button(int btn, int down);
 void h1_encoder(int enc, int detents);           /* + = clockwise */
 void h1_midi(uint8_t status, uint8_t d1, uint8_t d2);   /* MIDI in: notes with their velocity, CC 20-23 the

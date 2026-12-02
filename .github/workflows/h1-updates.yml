@@ -1,0 +1,103 @@
+# h1's updates: once a day, and by hand (Actions, "h1 updates", Run workflow), tools/sync_h1.sh merges jakehandy/h1's
+# main into this repo's main on a branch h1-sync/<h1's commit>; the tests run on the SMK-37 Elite, and a
+# pull request is opened, with CI started on the branch. A merge it cannot finish by itself (a conflict in this port's
+# own changes), or one it may not push (h1 changed its workflow files, which this workflow's token cannot write), opens
+# an issue instead, to finish with tools/sync_h1.sh on a clone. Nothing reaches main without a merged pull request.
+name: h1 updates
+
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: h1-updates
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065   # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Python packages and FriBiDi (the platform's fonts)
+        run: |
+          python3 -m pip install Pillow
+          sudo apt-get install -y -qq libfribidi0
+      - name: Merge h1's main
+        id: sync
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set +e
+          sh tools/sync_h1.sh --no-test > sync.log 2>&1
+          rc=$?
+          set -e
+          cat sync.log
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          echo "branch=$(git rev-parse --abbrev-ref HEAD)" >> "$GITHUB_OUTPUT"
+          [ "$rc" = 0 ] || [ "$rc" = 10 ] || [ "$rc" = 3 ]
+      - name: The tests on the SMK-37 Elite
+        if: steps.sync.outputs.rc == '10'
+        run: sh tests/run_tests.sh
+      - name: A pull request, and CI on its branch
+        id: pr
+        if: steps.sync.outputs.rc == '10'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.sync.outputs.branch }}
+        run: |
+          if ! git push --force origin "$BRANCH" 2> push.log; then
+            cat push.log
+            echo "pushed=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "pushed=yes" >> "$GITHUB_OUTPUT"
+          if ! gh pr view "$BRANCH" --json number > /dev/null 2>&1; then
+            {
+              echo "h1's main merged into the SMK-37 Elite port by \`tools/sync_h1.sh\`. The tests passed on the SMK-37 Elite before this was opened; CI builds the firmware on the branch."
+              echo
+              echo '```'
+              cat sync.log
+              echo '```'
+            } > body.md
+            gh pr create --head "$BRANCH" --base main --title "h1 updates: ${BRANCH#h1-sync/}" --body-file body.md
+          fi
+          gh workflow run ci.yml --ref "$BRANCH"     # (a pull request this workflow's token opens starts no workflow)
+      - name: An issue, for a merge to finish by hand
+        if: steps.sync.outputs.rc == '3' || steps.pr.outputs.pushed == 'no'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.sync.outputs.branch }}
+          WHY: ${{ steps.sync.outputs.rc == '3' && 'it conflicts with this port''s own changes' || 'it changes workflow files, which this workflow may not push' }}
+        run: |
+          title="h1 updates to merge by hand: ${BRANCH#h1-sync/}"
+          if [ -z "$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[].number')" ]; then
+            {
+              echo "\`tools/sync_h1.sh\` could not bring h1's main in by itself: $WHY. On a clone of this repo:"
+              echo
+              echo '```'
+              echo 'git checkout main && git pull && git submodule update --init --recursive'
+              echo 'sh tools/sync_h1.sh --push'
+              echo '```'
+              echo
+              echo "It merges what it can and lists any files left to resolve (then \`git add\` them, \`git commit\`, and run it again). Its log here:"
+              echo
+              echo '```'
+              cat sync.log
+              echo '```'
+            } > body.md
+            gh issue create --title "$title" --body-file body.md
+          fi

@@ -20,7 +20,17 @@ void app_splash(void);                   /* instrument comes up */
  * (0x97000..0xDFFFF): nowhere near the boot loader, the app, the panel's calibration (0xDC000) or the
  * update's staging (0xE0000 up). The numbers are written in the records: never renumber them. */
 enum { OBJ_STATE, OBJ_PANEL, OBJ_LOOP, OBJ_NOBJ };
+#if PLAT_SMK37
+/* The SMK-37 (fm1.toml board = "smk37"): 0xFC000 is inside its stock USR resources (never written), so the state
+ * goes to the board's settings pair, PLAT_GLOB (0xEB000). The panel's and the loop's pairs stay where they are: both
+ * inside the SMK's data area (0xC2000..0xE9FFF), as is the loop ring below them (app.c RING_BASE) */
+#define APP_STORE_MAP {PLAT_GLOB, 0xDC000u, 0xDE000u}
+/* the store's owner tag (felucca-bsp FL_OWNER): h1's own, so another fm1-base firmware never reads h1's data as its
+ * own, nor h1 theirs (a different tag clears the windows at the first boot) */
+#define APP_DATA_FAMILY "H1"
+#else
 #define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u}
+#endif
 
 #ifdef PLAT_HOST                         /* the host simulator's script: "badstart" (app.c) */
 #define APP_HOST_CMD

@@ -394,10 +394,11 @@ static void fish_draw(const Fish *f, int i, f32 R, f32 dim, f32 linger)
     }
 }
 
-static void strike_at(f32 pitch, f32 hard, int algo, int nfish)
+static void strike_at(f32 pitch, f32 hard, int algo, int nfish, const Vis *vis)
 {
     int pc = ((int)(pitch + 0.5f) % 12 + 12) % 12, i, best = -1, second = -1;
-    f32 x = 30.0f + sat((pitch - 53.0f) * (1.0f / 26.0f)) * 180.0f, y = 36.0f + (f32)((pc * 7) % 12) * (168.0f / 11.0f), bd = 1e9f, sd = 1e9f;
+    f32 span = vis->key_hi > vis->key_lo ? vis->key_hi - vis->key_lo : 26.0f;   /* (the keyboard across the pond) */
+    f32 x = 30.0f + sat((pitch - vis->key_lo) / span) * 180.0f, y = 36.0f + (f32)((pc * 7) % 12) * (168.0f / 11.0f), bd = 1e9f, sd = 1e9f;
     Rip *r = &rip[rip_i];
     rip_i = (rip_i + 1) % NRIP;
     r->x = x; r->y = y; r->age = 0.0f; r->hard = hard;
@@ -522,7 +523,7 @@ static APART void frog_run(const Vis *vis)
     }
 }
 
-static SMALL void koi_draw(const Vis *vis)
+static SMALL void koi_draw(const Vis *vis)          /* (built small: room for BLAB) */
 {
     f32 dt = vis->dt, t = vis->t, mallet = vis->k[0], ripple = vis->k[1], linger = vis->k[2], sink = vis->k[3], mt = smooth01(vis->algo_t);
     f32 lev = sat(vis->level * 3.0f), life = 1.2f + 3.2f * linger, dim = 1.0f - 0.58f * sink, Rv;
@@ -543,7 +544,7 @@ static SMALL void koi_draw(const Vis *vis)
         if (vis->v[i].serial != vser[i]) {
             vser[i] = vis->v[i].serial;
             if (vis->v[i].on)
-                strike_at(vis->v[i].pitch, mallet, algo, nfish);
+                strike_at(vis->v[i].pitch, mallet, algo, nfish, vis);
         }
     for (i = 0; i < NFISH; i++) {
         Fish *f = &fish[i];

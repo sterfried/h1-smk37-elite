@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.1
+
+The first release of h1 for the M-VAVE SMK-37 Elite (`h1-smk37-elite-0.4.1.fwsc`, identity `SMK-37 Elite_4000401`):
+Jake Handy's h1 0.4.0, ported to the Elite, with two more instruments. For the SMK-37 Elite only; for the FM-1, use
+[h1](https://github.com/jakehandy/h1) itself. Install and controls: [README](https://github.com/sterfried/h1-smk37-elite#install).
+
+**Eighteen instruments**
+- **BLAB** (the seventeenth) sings words, a syllable a key, a head on the screen for each of its eight voices.
+  It is Jake Handy's, from h1's pull request [#53](https://github.com/jakehandy/h1/pull/53), not yet merged in h1
+  itself. Here each voice starts on a sound that suits it (ROBOT BEEP BOOP, CHOIR AAH OOH, DIVA OOH LA LA...) and
+  PARA is WRITE, typing on keys F3 to G5.
+- **GABBA** (the eighteenth) is this repo's own: hardcore kicks played as notes (a sine falling onto the key's pitch,
+  driven nearly square) and the rave's leads (HOOVER, SCREECH, STAB, ALARM). Its picture is a festival at night: a
+  small DJ on a stage and the crowd, a different stage for each algorithm.
+
+**The SMK-37 Elite**
+- All 37 keys; the pads as the step sequencer's steps, as the layer view's layers, and as notes in LOOP mode; faders
+  for the loop's layers and the instrument's volume; KNOB BANK, FADER BANK, < and >; the pitch and mod wheels and a
+  sustain pedal, which go out over USB MIDI too.
+- The screen names the Elite's buttons: PARA, GLOBE and SEQ REC where h1 says EDIT, GLO and REC.
+- At power-on "handy-1" folds into "h1", as on jakehandy.com/h1.
+
+**Known gaps:** no key LEDs, the keys play at a fixed velocity, pad pressure is unused. At its first start h1
+clears its settings area, which the stock firmware also uses: back up first. Tested on one Elite.
+
 ## 0.4.0
 
 Identity `FM-1_481000400`. What the GitHub issues and Reddit asked for most, USB audio stems, and the

@@ -1,0 +1,144 @@
+# h1 on the simulated SMK-37 (app/fm1.toml board = "smk37"; tests/run_tests.sh runs it on that board only):
+# all 37 keys play, the five below F3 and the five above G5 too. Notes out over MIDI are checked after the run
+# (midi_out.txt: C3 = 0x30, E3 = 0x34, G#5 = 0x50, C6 = 0x54 at octave 0 and no transpose)
+wait 600
+# C3, the lowest key: sounds
+key37 0 down 100
+wait 50
+peakreset
+wait 300
+expect peak_db_min -50
+key37 0 up
+wait 300
+# E3, the last key below the FM-1's 27
+tapkey37 4 100
+wait 300
+# C6, the highest key: sounds
+key37 36 down 100
+wait 50
+peakreset
+wait 300
+expect peak_db_min -50
+key37 36 up
+wait 300
+# G#5, the first key above the FM-1's 27
+tapkey37 32 100
+wait 300
+# the middle keys as before: F3 (the FM-1's key 0)
+tapkey37 5 100
+wait 300
+# ---- the SMK-37's own controls (app.c smk_input) ----
+listen
+# the pads: the bottom row from C3, the top row from G#3, each at its hit's velocity
+pad 8 down 110
+wait 50
+peakreset
+wait 300
+expect peak_db_min -50
+pad 8 up
+wait 200
+pad 0 down 64
+wait 100
+pad 0 up
+wait 200
+padleds
+# KNOB BANK: K1..K4 on the FX page's four, and back
+tap KBANK
+wait 200
+said KNOBS FX
+turn K1 3
+wait 300
+said ECHO
+shot fxbank.png
+tap KBANK
+wait 200
+said KNOBS
+# the faders: a layer recorded, then fader 1 its volume, fader 2 an empty layer, fader 4 the instrument in hand
+tap REC
+wait 100
+key37 12 down 100
+wait 150
+key37 12 up
+wait 300
+tap REC
+wait 300
+fader 0 50
+wait 200
+said LAYER 1 VOL 39
+fader 1 100
+wait 200
+said LAYER 2 EMPTY
+fader 3 127
+wait 300
+# FADER BANK: faders 1..3 on layers 4..6
+tap FBANK
+wait 200
+said FADERS LAYERS 4-6
+leds
+# the wheels and the pedal: bend, vibrato, sustain, each out over USB MIDI as a computer records it
+wheel pitch 8191
+wait 100
+wheel pitch 0
+wait 100
+wheel mod 100
+wait 100
+pedal down
+wait 100
+key37 12 down 100
+wait 100
+key37 12 up
+# (held by the pedal: 1.5 s after the key is let go it still sounds, about -42 dB; without it, about -56)
+wait 1500
+peakreset
+wait 200
+expect peak_db_min -48
+pedal up
+wait 200
+# the pads as tiles. The layer view (PLAY held): a pad is its white key, layer 1 on the first pad, lit while it is
+# heard; a tap mutes it (dark), another lets it be heard again
+press PLAY
+wait 400
+padleds
+pad 0 down 100
+wait 60
+pad 0 up
+wait 200
+padleds
+pad 0 down 100
+wait 60
+pad 0 up
+wait 200
+release PLAY
+wait 300
+# STEP mode (SEQ held): a pad is a step (two a pad, the pattern being 32): the third pad moves the cursor to step 5,
+# writing on, and a key writes it; the pad lights in the instrument's ink
+press SEQ
+wait 900
+release SEQ
+wait 300
+pad 2 down 100
+wait 60
+pad 2 up
+wait 300
+said STEP 5
+key37 12 down 100
+wait 100
+key37 12 up
+wait 300
+said STEP 6
+# (writing off: the cursor's pad blinks while it is on)
+tap REC
+wait 200
+padleds
+# < and >: the settings pages, in SELECT's order
+tap RIGHT
+wait 200
+said PAGE. ECHO
+tap RIGHT
+wait 200
+said PAGE. ROOT
+tap LEFT
+wait 200
+said PAGE. ECHO
+tap HOME
+wait 200

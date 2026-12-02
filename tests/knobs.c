@@ -60,8 +60,8 @@ static void set4(int a, int b, int c, int d)
 static int are(int a, int b, int c, int d) { return knob(0) == a && knob(1) == b && knob(2) == c && knob(3) == d; }
 static int as_new(void)                          /* the algorithm in hand has the knobs its instrument starts with */
 {
-    const uint8_t *d = insts[h1_instrument()]->def.knob0;
-    return are(d[0], d[1], d[2], d[3]);
+    int i = h1_instrument(), a = h1_algorithm();
+    return are(knob_new(i, a, 0), knob_new(i, a, 1), knob_new(i, a, 2), knob_new(i, a, 3));
 }
 static void to(int inst, int algo)
 {
@@ -258,7 +258,7 @@ int main(void)
             ok &= st.ip[i].algo == 0 && st.ink[i][0] == insts[i]->ink[0];
             for (a = 0; a < NALGO; a++)
                 for (k = 0; k < 4; k++)
-                    ok &= st.knob[i][a][k] == insts[i]->def.knob0[k];
+                    ok &= st.knob[i][a][k] == knob_new(i, a, k);
         }
         CHECK(ok, "TILT and PLUNK come up as new");
         CHECK(h1_state_load(blob6 + 1, 1879u) != 0, "a version 6 state of the wrong size is refused");
@@ -372,10 +372,11 @@ int main(void)
 
     /* ---- a recorded part keeps its own algorithm's knobs ---- */
     /* What the instrument keeps for all its voices goes with the algorithm in hand, as its effects do:
-     * the post stage of COZY, KOI, PIP and BARD, and ORBIT's spin. There a loop hears both. */
+     * the post stage of COZY, KOI, PIP, BARD and BLAB (its one mouth), and ORBIT's spin. There a loop hears both. */
     for (i = 0; i < NINST; i++) {
         const char *nm = insts[i]->name;
-        int shared = !strcmp(nm, "COZY") || !strcmp(nm, "KOI") || !strcmp(nm, "PIP") || !strcmp(nm, "BARD") || !strcmp(nm, "ORBIT");
+        int shared = !strcmp(nm, "COZY") || !strcmp(nm, "KOI") || !strcmp(nm, "PIP") || !strcmp(nm, "BARD") || !strcmp(nm, "ORBIT") ||
+                     !strcmp(nm, "BLAB");
         h1 = loop_heard(i, K1, K2);
         h2 = loop_heard(i, K1, K3);
         h3 = loop_heard(i, K3, K2);

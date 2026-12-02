@@ -8,24 +8,49 @@ set -eu
 cd "$(dirname "$0")/.."
 ./build.sh --host
 out=app/build/host
-"$out/h1_host" tests/basic.txt "$out"
+# the simulator's name follows the board (base/tools/build.py board_suffix): h1_host on the FM-1,
+# h1-smk37[-elite|-mke]_host on the SMK-37 (app/fm1.toml board / model, or FM1B_BOARD / FM1B_MODEL)
+board=${FM1B_BOARD:-$(sed -n 's/^board *= *"\([a-z0-9]*\)".*/\1/p' app/fm1.toml)}
+model=${FM1B_MODEL:-$(sed -n 's/^model *= *"\([a-z]*\)".*/\1/p' app/fm1.toml)}
+case "${board:-fm1}" in
+    fm1) sim="$out/h1_host" ;;
+    smk37) case "$model" in pro) sim="$out/h1-smk37_host" ;; *) sim="$out/h1-smk37-${model}_host" ;; esac ;;
+    *) echo "run_tests: unknown board $board" >&2; exit 1 ;;
+esac
+echo "simulator: $sim"
+"$sim" tests/basic.txt "$out"
+# the SMK-37: all 37 keys, the five below F3 and the five above G5 too (each one's note-on out over USB MIDI)
+if [ "${board:-fm1}" = smk37 ]; then
+    "$sim" tests/smk37.txt "$out" > "$out/smk37.log" || { cat "$out/smk37.log"; exit 1; }   # (no pipe: its own status)
+    cat "$out/smk37.log"
+    # the pads' lights (COZY's ink FFAE8B): the layer view's first pad lit, dark once muted; the third step pad lit
+    grep -q "padleds: FFAE8B 060606" "$out/smk37.log" || { echo "FAIL smk37: the layer view's pad is not lit"; exit 1; }
+    grep -q "padleds: 060606 060606 060606" "$out/smk37.log" || { echo "FAIL smk37: a muted layer's pad is lit"; exit 1; }
+    grep -q "padleds: 060606 060606 FFAE8B" "$out/smk37.log" || { echo "FAIL smk37: the written step's pad is not lit"; exit 1; }
+    # (the pads: C3 at 110 and G#3 at 64, their hits' velocities)
+    # (the wheels: full bend up, back to rest, the mod wheel at 100; the pedal down and up)
+    for n in "90 30" "90 34" "90 50" "90 54" "90 35" "90 30 6E" "90 38 40" "E0 7F 7F" "E0 00 40" "B0 01 64" "B0 40 7F" "B0 40 00"; do
+        grep -q ": $n " "$out/midi_out.txt" || { echo "FAIL smk37: no note-on $n in midi_out.txt"; exit 1; }
+    done
+    echo "smk37: C3, E3, G#5, C6 and F3 play; the pads, KNOB BANK, the faders and FADER BANK, the wheels and the pedal; the pads as steps and layers, < and >"
+fi
 # USB host: OCT- and OCT+ held, a keyboard plugged in and played, unplugged, and back to the computer
-"$out/h1_host" tests/usbhost.txt "$out"
+"$sim" tests/usbhost.txt "$out"
 # the loop kept through a power-off while it plays (#39), and one cut off in the middle of its save
-"$out/h1_host" tests/looppower.txt "$out"
+"$sim" tests/looppower.txt "$out"
 # the loop out to a computer (0.3.1): the frames read back into a .mid, checked note for note
 rm -f "$out/export.syx"
-"$out/h1_host" tests/export.txt "$out"
+"$sim" tests/export.txt "$out"
 python3 tools/h1_loop_mid.py "$out/export.syx" "$out/export.mid" > "$out/export.txt"
 cat "$out/export.txt"
 grep -q "h1 loop: 51 notes, 3 tracks" "$out/export.txt"
 # stems (USB audio's channels 3..10): three layers and the instrument in hand, each on its own pair, adding up to the master
-"$out/h1_host" tests/stems.txt "$out"
+"$sim" tests/stems.txt "$out"
 python3 tools/h1_stems.py "$out/stems.wav" --check
 # (that build has the second core, as the firmware does: the simulator runs its jobs at once, in order)
 # and the build without it: the same script
 FM1B_CPU2=0 ./build.sh --host
-"$out/h1_host" tests/basic.txt "$out"
+"$sim" tests/basic.txt "$out"
 ./build.sh --host
 mkdir -p build
 "${CC:-cc}" -std=c99 -O1 -g -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=all -w \

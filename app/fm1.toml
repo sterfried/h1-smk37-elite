@@ -1,8 +1,9 @@
 # h1's build settings for fm1-base's tools/build.py (../build.sh runs it; the keys are explained at its top)
 name = "h1"                    # names the build's files: app/build/h1.fwsc, h1-X.Y.Z.fwsc
-id_prefix = "FM-1_481"         # h1's own package identity: dev builds FM-1_48100, releases FM-1_481XXYYZZ
+id_prefix = "FM-1_4"           # this port's package identity: dev SMK-37 Elite_400, releases SMK-37 Elite_4XXYYZZ
+                               # (one digit: an Elite identity is 20 characters at most; h1's own is FM-1_481)
 usb_manufacturer = "h1"
-usb_product = "h1 FM-1"
+usb_product = "h1"             # (fm1-base adds " SMK-37")
 # the core is the DSP and the drawing: separate units at -O2
 o2 = ["../core/*.c"]
 o2_cflags = ["-DH1_DEVICE=1"]
@@ -43,17 +44,24 @@ usb_serial = true
 # The M-VAVE panel's own ST7789V settings after the reset (porch, gate voltages, VCOM, supplies, 60 Hz, gammas):
 # newer FM-1s (the FM-1/M-VAVE logo under the screen) show washed-out colours, no reds or a blank screen without
 # them. app.c then sends M-VAVE's own sequence once more, in its order, and slows the panel's clock on those units.
-lcd_panel = true
+# Not set here: fm1-base turns it on for the FM-1 by default and leaves it off on the SMK-37, whose panel keeps the
+# bare init its board layer was checked with (app.c skips its own sequence there too)
+# lcd_panel = true
+# The board: this repo builds h1 for the M-VAVE SMK-37 Elite only (fm1-base's board = "smk37", felucca-bsp
+# boards/smk37/): the FM-1's controls on the SMK's buttons and encoders (base/include/plat.h, PLAT_SMK37), all 37
+# keys, the pads as steps, the faders, the wheels and the bank buttons. docs/SMK37.md.
+board = "smk37"
+model = "elite"
 # firmware.json, for firmware hubs (base/docs/FIRMWARE-JSON.md): the build writes it from these
 # the name people see on a listing; name above stays "h1" (file names, id, USB names)
-title = "handy-1 (h1)"
-tagline = "Sixteen animated instruments for the FM-1"
-repo = "https://github.com/jakehandy/h1"
+title = "h1 for the SMK-37 Elite"
+tagline = "h1's eighteen animated instruments on the SMK-37 Elite (an unofficial port)"
+repo = "https://github.com/sterfried/h1-smk37-elite"
 licence = "MIT"
-credits = "h1 is built on fm1-base by Charles Vestal and felucca-bsp, which come from Felucca by Leo Kuroshita, Hügelton Instruments."
-author = "Jake Handy"
-description = "Sixteen instruments, each a full-screen animated picture you play. PRESETS changes the instrument, ALGORITHM changes its character, and the four knobs always shape the sound and the picture together. With a loop recorder, a step sequencer, an arpeggiator and a metronome."
+credits = "h1 is by Jake Handy (github.com/jakehandy/h1, MIT); this is an unofficial port of it to the SMK-37 Elite. h1 is built on fm1-base by Charles Vestal and felucca-bsp, which come from Felucca by Leo Kuroshita, Hügelton Instruments."
+author = "Jake Handy (h1), ported to the SMK-37 Elite by sterfried"
+description = "Eighteen instruments, each a full-screen animated picture you play. PRESETS changes the instrument, ALGORITHM changes its character, and the four knobs always shape the sound and the picture together. With a loop recorder, a step sequencer, an arpeggiator and a metronome. On the SMK-37 Elite: all 37 keys, the pads as the step sequencer's steps, faders for the loop's layers, and the wheels and pedal."
 tags = ["synth", "sequencer", "experimental"]
-install = "https://github.com/jakehandy/h1#install"
-site = "https://jakehandy.com/h1"
+install = "https://github.com/sterfried/h1-smk37-elite#install"
+site = "https://github.com/sterfried/h1-smk37-elite"
 screenshot = "docs/img/cozy.png"

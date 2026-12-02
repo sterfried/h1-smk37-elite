@@ -59,14 +59,16 @@ static void blit(int x, int y, int w, int h)
 
 extern uint32_t h1_fuzz_nan;                 /* core/synth.c, in this build: samples that were not numbers */
 
-/* MIDI out (h1_midi_out): every message a well-formed one on MIDI's CHAN (1 when it is ALL), notes and CC 20-23 and 123 only */
+/* MIDI out (h1_midi_out): every message a well-formed one on MIDI's CHAN (1 when it is ALL), notes and CC 20-23 and 123
+ * only; and a bigger panel's wheels and pedal (h1_bend, h1_mod, h1_pedal): pitch bend, CC 1, CC 64 at 0 or 127 */
 static volatile uint32_t midi_outs;
 static void midi_out_check(uint8_t status, uint8_t d1, uint8_t d2)
 {
     int ch = h1_midi_channel(), t = status & 0xF0;
     int ok = d1 < 128 && d2 < 128 && (status & 15) == (ch ? ch - 1 : 0) &&
              ((t == 0x90 && d2 >= 1) || (t == 0x80 && d2 == 0) ||
-              (t == 0xB0 && ((d1 >= 20 && d1 <= 23) || (d1 == 123 && d2 == 0))));
+              (t == 0xB0 && ((d1 >= 20 && d1 <= 23) || (d1 == 123 && d2 == 0) || d1 == 1 ||
+                             (d1 == 64 && (d2 == 0 || d2 == 127)))) || t == 0xE0);
     if (!ok)
         die("a MIDI message out that is not one", status, d1, d2, 0);
     midi_outs++;
@@ -195,8 +197,47 @@ static void poke(int with_sound)
             h1_midi(0xB0, 123, 0);
         else
             h1_midi(below(3) ? 0x90 : 0x80, (uint8_t)nt, (uint8_t)below(128));
-    } else if (r < 90) {                                     /* a slider in the simulator, any value */
+    } else if (r < 88) {                                     /* a slider in the simulator, any value */
         h1_control_set(below(H1_NENC), below(600) - 200);
+    } else if (r < 90) {                                     /* a bigger panel (the SMK-37): any of its 37 keys and */
+        int w = below(11);                                   /* past them, a pad, a fader, a bank, a wheel, the pedal, */
+        if (w == 10) {                                       /* the opening, again at any moment; */
+            h1_intro();
+            return;
+        }
+        if (w == 8) {                                        /* < and >, the pads' tiles asked */
+            h1_page_step(below(5) - 2);
+            return;
+        }
+        if (w == 9) {
+            uint32_t lit = 0;
+            int n = h1_pad_tiles(&lit);
+            if (n < 0 || n > H1_NPADS || lit >> H1_NPADS)
+                die("the pads' tiles out of range", n, (int)lit, 0, 0);
+            return;
+        }
+        if (w == 5) {                                        /* in range and out */
+            h1_bend(below(20000) - 10000);
+            return;
+        }
+        if (w == 6) {
+            h1_mod(below(300) - 100);
+            return;
+        }
+        if (w == 7) {
+            h1_pedal(below(3) - 1);
+            return;
+        }
+        if (w == 0)
+            h1_key(H1_KEY_LO - 2 + below(H1_KEY_HI - H1_KEY_LO + 4), below(2));
+        else if (w == 1)
+            h1_pad(below(H1_NPADS + 4) - 2, below(2), below(300) - 100);
+        else if (w == 2)
+            h1_fader(below(6) - 1, below(400) - 100);
+        else if (w == 3)
+            h1_knob_bank();
+        else
+            h1_fader_bank();
     } else if (r < 93) {                                     /* everything let go */
         for (k = 0; k < H1_NKEYS; k++)
             if (keys_down >> k & 1u) h1_key(k, 0);

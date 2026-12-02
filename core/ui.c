@@ -21,6 +21,8 @@
  *   PLAY REC   the sequencer. Loop: REC arms a take, or overdubs while it plays. Step: REC is
  *              step-write. REC held clears.
  *   OCT- OCT+  octave; both, back to the middle
+ *   BLAB       EDIT is WRITE: the keys are letters, A to Z from the left and a space at the top; OCT- takes
+ *              the last one back, OCT+ is a space, both clear. EDIT again (or HOME) and the keys sing it.
  */
 #include "internal.h"
 
@@ -114,8 +116,23 @@ static f32 vk[4], vkv[4];
 static uint32_t vrng = 0x9E3779B9u;
 
 static f32 name_t = 0.0f;                        /* seconds since the instrument came up */
+#if H1_INTRO
+static f32 intro_t = -1.0f;                      /* h1_intro: seconds into the opening; < 0 none */
+static void intro_end(void);
+#define INTRO_ON (intro_t >= 0.0f)
+#else
+#define INTRO_ON 0                               /* (no opening in this build: internal.h H1_INTRO) */
+#define intro_end() ((void)0)
+#endif
 static f32 page_t = 9.0f;                        /* seconds since the page opened */
 static f32 knob_touch[4] = {9.0f, 9.0f, 9.0f, 9.0f};
+/* a bigger panel's extras (the SMK-37: h1_knob_bank, h1_fader_bank, h1_fader, h1_pad; never on the FM-1). Not saved:
+ * every start is on the live knobs and faders 1-3 on layers 1-3 */
+static int kbank;                                /* 1: on the home screen, K1..K4 are the FX page's four */
+static int fbank;                                /* faders 1..3 are layers 3 * fbank + 1 .. + 3 */
+static f32 fx_touch[4] = {9.0f, 9.0f, 9.0f, 9.0f};   /* the FX strip's, as knob_touch */
+static uint8_t pad_note[H1_NPADS], pad_down[H1_NPADS];
+static int8_t panel_lo = 0, panel_hi = H1_NKEYS - 1;   /* h1_panel_keys: the keys the panel has (the FM-1's 27) */
 static int active_col = 0;
 static f32 col_v[4], col_vv[4];                  /* the gauges, eased */
 static char toast_s[24];
@@ -145,8 +162,8 @@ static SeqInfo seq;                              /* the sequencer, as of this fr
 static int seq_write_was;
 static int layer_rec_was, layers_n;              /* a take going into a layer, and how many layers there are */
 static uint32_t enc_ms[H1_NENC];
-static uint8_t key_note[H1_NKEYS];
-static uint8_t key_down[H1_NKEYS];
+static uint8_t key_note[H1_KEY_HI - H1_KEY_LO];   /* by key - H1_KEY_LO */
+static uint8_t key_down[H1_KEY_HI - H1_KEY_LO];
 static uint32_t btn_held;
 static uint32_t btn_ms[H1_NBTN];
 static uint8_t btn_fired[H1_NBTN];
@@ -256,8 +273,25 @@ static int accel(int enc, int d)
     return d * m;
 }
 
+static int writing(void) { return blab_writing && insts[st.inst] == &inst_blab; }
+
+static void write_mode(int on)
+{
+    if (on == blab_writing)
+        return;
+    if (!on && writing() && st.words[0]) {
+        KNOBS_NOW(st.inst)[0] = 0;               /* done: WORDS goes to your own */
+        knob_touch[0] = 0.0f;
+    }
+    if (!on && insts[st.inst] == &inst_blab)    /* (WRITE shows itself: the keys come up) */
+        toast(st.words[0] ? "YOUR WORDS" : "WRITE OFF", 0, 0, 0, -1);
+    blab_writing = (uint8_t)on;
+    mark_dirty();
+}
+
 static APART void set_instrument(int i)
 {
+    blab_writing = 0;
     int hint = seq.mode == SEQ_LOOP && (seq.loop_state == LOOP_PLAY || seq.loop_state == LOOP_IDLE);
     st.inst = (uint8_t)i;
     eng_post(EV_INST, i);
@@ -272,7 +306,7 @@ static APART void set_instrument(int i)
         ring_t = 9.0f;                           /* (that was the last instrument's volume: the name first) */
     /* a loop is there: say how to play this instrument over it (under the name, where the toasts go) */
     if (hint)
-        toast(st.seq[6] ? "REC: NEW LAYER" : "SEQ + REC: LAYERS", 0, 0, 0, -1);
+        toast(st.seq[6] ? H1_REC_NAME ": NEW LAYER" : "SEQ + " H1_REC_NAME ": LAYERS", 0, 0, 0, -1);
     mark_dirty();
 }
 
@@ -281,6 +315,8 @@ static APART void open_page(int pg)
     int i;
     if (page == pg)
         pg = PG_HOME;
+    if (pg != PG_HOME)
+        write_mode(0);
     page = pg;
     page_t = 0.0f;
     if (pg != PG_HOME)
@@ -529,21 +565,32 @@ static APART void draw_layview(void)
 
 SMALL void h1_key(int key, int down)
 {
-    if (key < 0 || key >= H1_NKEYS)
+    int i = key - H1_KEY_LO;
+    if (key < H1_KEY_LO || key >= H1_KEY_HI)
         return;
-    if ((down || !key_down[key]) && layview_key(key, down))
+    if (down && INTRO_ON)                        /* (a key ends the opening, and plays) */
+        intro_end();
+    if ((down || !key_down[i]) && layview_key(key, down))
         return;
     if (down) {
         int note = scale_snap(53 + key + 12 * st.octave) + opt[OPT_TRANS] - TRANS_MID;
-        if (key_down[key])
+        if (key_down[i])
             return;
+        if (writing() && key >= 0 && key < H1_NKEYS) {   /* WRITE: a letter, sung at its key. The FM-1's 27 keys
+                                                  * only: a bigger keyboard's keys below F3 would reach blab_type
+                                                  * as -1 and -2 (take one back, clear all); outside, they play */
+            blab_type(key);
+            mark_dirty();
+            if (key >= 26)
+                return;
+        }
         note = iclamp(note, 0, 127);
-        key_down[key] = 1;
-        key_note[key] = (uint8_t)note;
+        key_down[i] = 1;
+        key_note[i] = (uint8_t)note;
         eng_post_note(1, note, KEYVEL[opt[OPT_KEYVEL]], 0);   /* (PLAY's KEY VEL: 127 unless set) */
-    } else if (key_down[key]) {
-        key_down[key] = 0;
-        eng_post(EV_NOTE_OFF, key_note[key]);
+    } else if (key_down[i]) {
+        key_down[i] = 0;
+        eng_post(EV_NOTE_OFF, key_note[i]);
     }
 }
 
@@ -672,6 +719,8 @@ SMALL void h1_button(int btn, int down)
 {
     if (btn < 0 || btn >= H1_NBTN)
         return;
+    if (down && INTRO_ON)
+        intro_end();
     if (!down) {
         btn_held &= ~(1u << btn);
         if (btn == H1_BTN_PLAY) {
@@ -690,6 +739,7 @@ SMALL void h1_button(int btn, int down)
         if (btn == H1_BTN_SEQ)
             open_page(PG_SEQ);
         if (btn == H1_BTN_HOME) {
+            write_mode(0);
             if (page == PG_HOME)
                 name_t = 0.0f;
             page = PG_HOME;
@@ -706,7 +756,9 @@ SMALL void h1_button(int btn, int down)
                 page = PG_HOME;
                 st.hud = 1;
                 mark_dirty();
-            } else {
+            } else if (insts[st.inst] == &inst_blab)
+                write_mode(!blab_writing);       /* BLAB: WRITE */
+            else {
                 st.hud ^= 1;
                 mark_dirty();
             }
@@ -758,11 +810,14 @@ SMALL void h1_button(int btn, int down)
             eng_post(EV_PLAY, 0);
         break;
     case H1_BTN_OCTDN:
-        octave((btn_held & (1u << H1_BTN_OCTUP)) ? 0 : -1);
+    case H1_BTN_OCTUP: {
+        int both = (btn_held & (1u << (btn == H1_BTN_OCTUP ? H1_BTN_OCTDN : H1_BTN_OCTUP))) != 0;
+        if (writing())                           /* WRITE: one back, a space; both, clear */
+            blab_type(both ? -2 : btn == H1_BTN_OCTDN ? -1 : 26);
+        else
+            octave(both ? 0 : btn == H1_BTN_OCTDN ? -1 : 1);
         break;
-    case H1_BTN_OCTUP:
-        octave((btn_held & (1u << H1_BTN_OCTDN)) ? 0 : 1);
-        break;
+    }
     default: break;
     }
 }
@@ -831,7 +886,7 @@ static APART void holds(void)
                                                   * holding a moment too long (#49) */
         clear_all_ms = now;
         clear_all = 1;
-        toast("TAP REC: CLEAR ALL", 0, 0, 0, -1);
+        toast("TAP " H1_REC_NAME ": CLEAR ALL", 0, 0, 0, -1);
     }
     if (clear_all && now - clear_all_ms > 3000u)
         clear_all = 0;
@@ -956,37 +1011,48 @@ static APART void fx_all(void)
             st.ip[k].fx[j] = st.ip[st.inst].fx[j];
 }
 
-static APART void set_param(int i, int v)
+static APART void set_param_on(int pg, int i, int v)   /* a page's column i, from that page or not (KNOB BANK) */
 {
-    const ParamDef *p = page_param(page, i);
-    uint8_t *q = page_value(page, i);
+    const ParamDef *p = page_param(pg, i);
+    uint8_t *q = page_value(pg, i);
     v = iclamp(v, p->min, p->max);
     active_col = i;
     if (v == *q)
         return;
-    if (page == PG_SEQ && i == 0) {
+    if (pg == PG_SEQ && i == 0) {
         set_seq_mode(v);
         return;
     }
-    if (page == PG_MIDI && i == OPT_CHAN)
+    if (pg == PG_MIDI && i == OPT_CHAN)
         eng_mout3(0xB0u, 123u, 0u);              /* (what was sent on the old channel is let go there) */
     *q = (uint8_t)v;
-    if (page == PG_KEYS && i == 3 && v != 1)
+    if (pg == PG_KEYS && i == 3 && v != 1)
         eng_post(EV_UNLATCH, 0);
-    if (page == PG_FX && opt[OPT_FX])            /* FX ALL: every instrument's FX the same, so a change of */
+    if (pg == PG_FX && opt[OPT_FX])              /* FX ALL: every instrument's FX the same, so a change of */
         fx_all();                                /* instrument (or a layer of another) keeps the sound's FX */
-    if (page == PG_MIDI || page == PG_SETUP || page == PG_PLAY) {
+    if (pg == PG_MIDI || pg == PG_SETUP || pg == PG_PLAY) {
         opt_pack();
-        if (page == PG_PLAY && i == 0 && v)
+        if (pg == PG_PLAY && i == 0 && v)
             fx_all();
-        if (page == PG_MIDI && i == OPT_PEDAL && !v)
+        if (pg == PG_MIDI && i == OPT_PEDAL && !v)
             eng_post(EV_SUSTAIN, 0);             /* (a pedal down when it was switched off lets go) */
-        if (page == PG_MIDI && i == OPT_BEND && !v)
+        if (pg == PG_MIDI && i == OPT_BEND && !v)
             eng_bend = 0.0f;
-        if (page == PG_MIDI && i == OPT_WHEEL && !v)
+        if (pg == PG_MIDI && i == OPT_WHEEL && !v)
             eng_wheel = 0.0f;
     }
     mark_dirty();
+}
+static void set_param(int i, int v) { set_param_on(page, i, v); }
+
+/* the page whose column K1..K4 turn: the page open, or FX on the home screen with KNOB BANK's FX bank */
+static int knob_page(void) { return page == PG_HOME && kbank ? PG_FX : page; }
+
+/* a column's step for a detent: one for a short list, accelerated otherwise */
+static int col_step(int pg, int i, int d)
+{
+    const ParamDef *p = page_param(pg, i);
+    return p->kind == PK_ENUM || (p->kind == PK_INT && p->max - p->min < 16) ? d : accel(H1_ENC_K1 + i, d);
 }
 
 static int step_cursor_live(void) { return page == PG_HOME && seq.mode == SEQ_STEP && seq.write; }
@@ -995,6 +1061,8 @@ SMALL void h1_encoder(int enc, int d)
 {
     if (!d || enc < 0 || enc >= H1_NENC)
         return;
+    if (INTRO_ON)
+        intro_end();
     switch (enc) {
     case H1_ENC_PRESET:
         set_instrument(((st.inst + d) % NINST + NINST) % NINST);
@@ -1016,13 +1084,13 @@ SMALL void h1_encoder(int enc, int d)
             goto_page(page + (d > 0 ? 1 : -1));
         break;
     default: {
-        int i = enc - H1_ENC_K1;
-        if (page == PG_HOME)
+        int i = enc - H1_ENC_K1, pg = knob_page();
+        if (pg == PG_HOME)
             set_knob(i, KNOBS_NOW(st.inst)[i] + accel(enc, d));
         else {
-            const ParamDef *p = page_param(page, i);
-            int step = p->kind == PK_ENUM || (p->kind == PK_INT && p->max - p->min < 16) ? d : accel(enc, d);
-            set_param(i, *page_value(page, i) + step);
+            set_param_on(pg, i, *page_value(pg, i) + col_step(pg, i, d));
+            if (pg != page)                      /* (KNOB BANK: the FX strip shows where it went) */
+                fx_touch[i] = 0.0f;
         }
         break;
     }
@@ -1064,14 +1132,14 @@ SMALL int h1_control(int enc, int *lo, int *hi, const char **name, const char **
         }
         break;
     default: {
-        int i = enc - H1_ENC_K1;
-        if (page == PG_HOME) {
+        int i = enc - H1_ENC_K1, pg = knob_page();
+        if (pg == PG_HOME) {
             v = KNOBS_NOW(st.inst)[i]; b = 100; nm = insts[st.inst]->knob[i];
             put_i(d, v);
         } else {
-            const ParamDef *p = page_param(page, i);
-            v = *page_value(page, i); a = p->min; b = p->max; nm = p->name;
-            value_text(page, i, d);
+            const ParamDef *p = page_param(pg, i);
+            v = *page_value(pg, i); a = p->min; b = p->max; nm = p->name;
+            value_text(pg, i, d);
         }
         break;
     }
@@ -1112,21 +1180,307 @@ SMALL void h1_control_set(int enc, int v)
             goto_page(iclamp(v, 1, NPAGE - 1));
         break;
     default:
-        if (page == PG_HOME) {
+        if (knob_page() == PG_HOME) {
             if (iclamp(v, 0, 100) != KNOBS_NOW(st.inst)[enc - H1_ENC_K1])
                 set_knob(enc - H1_ENC_K1, v);
         } else
-            set_param(enc - H1_ENC_K1, v);
+            set_param_on(knob_page(), enc - H1_ENC_K1, v);
         break;
     }
 }
+
+/* ---- a bigger panel's extras (the SMK-37's pads, faders, KNOB BANK and FADER BANK) --------------- */
+SMALL void h1_knob_bank(void)
+{
+    int i;
+    kbank ^= 1;
+    for (i = 0; i < 4; i++)                      /* (the strip now in charge comes up for a moment) */
+        if (kbank)
+            fx_touch[i] = 0.0f;
+        else
+            knob_touch[i] = 0.0f;
+    if (kbank)
+        toast("KNOBS FX", 0, 0, 0, -1);
+    else
+        toast("KNOBS ", 0, 0, insts[st.inst]->name, -1);
+}
+
+#define FBANKS ((NLAYER + 2) / 3)               /* layers 1-3, 4-6, ... 16 */
+SMALL void h1_fader_bank(void)
+{
+    int lo, hi;
+    fbank = (fbank + 1) % FBANKS;
+    lo = 3 * fbank + 1;
+    hi = lo + 2 < NLAYER ? lo + 2 : NLAYER;
+    if (lo == hi)
+        toast("FADERS LAYER ", lo, 1, 0, -1);
+    else {
+        toast("FADERS LAYERS ", lo, 1, "-", -1);
+        put_i(toast_s + 16 + (lo >= 10), hi);     /* (after "FADERS LAYERS ", lo and "-") */
+    }
+}
+
+int h1_banks(void) { return kbank | fbank << 1; }
+
+SMALL void h1_fader(int f, int value)
+{
+    int v = iclamp((value * 100 + 63) / 127, 0, 100), lay;
+    Layer *l;
+    if (f == 3) {                                /* the instrument in hand: its volume, as EDIT + SELECT */
+        if (v != INST_VOL(st.inst))
+            set_inst_vol(v);
+        return;
+    }
+    if (f < 0 || f > 2)
+        return;
+    lay = 3 * fbank + f;
+    if (lay >= NLAYER)
+        return;
+    l = &st.layer[lay];
+    if (st.seq[6] != 1) {                        /* (LAYERS off: no layers to turn) */
+        toast("LAYERS OFF", 0, 0, 0, -1);
+        return;
+    }
+    toast("LAYER ", lay + 1, 1, 0, -1);
+    if (!l->part) {
+        put_s(toast_s + 7 + (lay >= 9), " EMPTY");
+        return;
+    }
+    l->rsv[0] = (uint8_t)(100 - v);              /* (how far it is turned down: the layer view's own) */
+    put_i(put_s(toast_s + 7 + (lay >= 9), " VOL "), v);
+    mark_dirty();
+}
+
+/* The panel's own wheels and pedal: what MIDI in's pitch bend, CC 1 and CC 64 do, without the MIDI page's BEND,
+ * WHEEL and PEDAL (they say whether MIDI in may; the panel's always may), and sent out as those, as the knobs send
+ * CC 20-23, so a computer records them with the notes */
+SMALL void h1_bend(int v)
+{
+    v = iclamp(v, -8192, 8191);
+    eng_bend = (f32)v * (opt[OPT_BEND] == 2 ? 12.0f : 2.0f) * (1.0f / 8192.0f);
+    eng_mout3(0xE0u, (uint8_t)((v + 8192) & 127), (uint8_t)((v + 8192) >> 7));
+}
+
+SMALL void h1_mod(int v)
+{
+    v = iclamp(v, 0, 127);
+    eng_wheel = (f32)v * (1.0f / 127.0f);
+    eng_mout3(0xB0u, 1u, (uint8_t)v);
+}
+
+SMALL void h1_pedal(int down)
+{
+    eng_post(EV_SUSTAIN, down != 0);
+    eng_mout3(0xB0u, 64u, down ? 127u : 0u);
+}
+
+/* The pads, in reading order (0..7 the top row, 8..15 the bottom), are the FM-1's 16 white keys as tiles wherever
+ * h1 uses them so: the layer view's layers while PLAY is held, and in STEP mode the pattern's steps (as the white keys
+ * show it: one a pad up to 16 steps, two up to 32, four up to 64). A pad there moves the step cursor to its step,
+ * turning step writing on: the keys then write it, EDIT leaves it a rest, as at any cursor. Elsewhere (LOOP mode) a
+ * pad plays a note: C3 + its place (the bottom row C..G, the top G#..D#, a drum kit's octave), at its velocity. */
+static APART void pad_step(int t)
+{
+    int n = seq.nsteps, per = (n + 15) / 16, s = t * per;
+    if (n <= 0 || s >= n)                        /* (a pattern shorter than 16 steps: the pads past it are not steps) */
+        return;
+    if (!seq.write) {
+        eng_post(EV_REC, 0);                     /* (step writing on: REC's own toggle in STEP mode) */
+        seq.write = 1;                           /* (until the engine says so itself) */
+    }
+    eng_post(EV_STEP_MOVE, s - seq.cursor + 128);   /* (there, and heard, as SELECT moves it) */
+    seq.cursor = s;
+}
+
+SMALL int h1_pad_tiles(uint32_t *lit)
+{
+    uint32_t m = 0;
+    int t, n = H1_NPADS;
+    if (lv_play) {
+        if (layview_on())
+            m = layview_leds();
+    } else if (st.seq[0] == SEQ_STEP) {
+        if (!eng_seq_leds(&m, 1, fractf(tsec * 2.2f) < 0.6f))
+            m = 0;
+        t = (seq.nsteps + 15) / 16;              /* steps a pad */
+        n = t ? imin(H1_NPADS, (seq.nsteps + t - 1) / t) : 0;
+    } else
+        return 0;
+    *lit = 0;
+    for (t = 0; t < H1_NPADS; t++)
+        if (m >> WHITE_KEY[t] & 1u)
+            *lit |= 1u << t;
+    return n;
+}
+
+SMALL void h1_panel_keys(int lo, int hi)
+{
+    lo = iclamp(lo, H1_KEY_LO, H1_KEY_HI - 1);
+    hi = iclamp(hi, lo, H1_KEY_HI - 1);
+    panel_lo = (int8_t)lo;
+    panel_hi = (int8_t)hi;
+}
+
+SMALL void h1_page_step(int d)                  /* < and >: the pages in SELECT's order, round; from HOME the first or the last */
+{
+    if (!d)
+        return;
+    goto_page(page == PG_HOME ? (d > 0 ? 1 : NPAGE - 1) : page + (d > 0 ? 1 : -1));
+}
+
+SMALL void h1_pad(int pad, int down, int vel)
+{
+    if (pad < 0 || pad >= H1_NPADS)
+        return;
+    if (down && INTRO_ON)
+        intro_end();
+    if (lv_play) {                               /* the layer view: the pad is its white key */
+        h1_key(WHITE_KEY[pad], down);
+        return;
+    }
+    if (st.seq[0] == SEQ_STEP) {
+        if (down)
+            pad_step(pad);
+        return;
+    }
+    if (down) {
+        int note = iclamp(48 + (pad >= 8 ? pad - 8 : pad + 8) + 12 * st.octave + opt[OPT_TRANS] - TRANS_MID, 0, 127);
+        if (pad_down[pad])
+            eng_post(EV_NOTE_OFF, pad_note[pad]);     /* (struck again before it was let go: once more) */
+        pad_down[pad] = 1;
+        pad_note[pad] = (uint8_t)note;
+        eng_post_note(1, note, iclamp(vel, 1, 127), 0);
+    } else if (pad_down[pad]) {
+        pad_down[pad] = 0;
+        eng_post(EV_NOTE_OFF, pad_note[pad]);
+    }
+}
+
+/* ---- the opening (h1_intro) -------------------------------------------------------------------
+ * "handy-1" folds into "h1", as the title does on jakehandy.com/h1: the name comes up on the bezel's black, then
+ * "andy-" slides left behind the h and dims as the 1 follows it in, the word growing as it shortens (the site's
+ * fold and settle: 1.1 s, cubic-bezier(.65, 0, .25, 1)). The ink drifts through the site's colours (one at a time:
+ * the frame is intensities under one palette). The lettering is the stroke font's: its grid, 8 wide and 12 tall to
+ * the baseline with room for a descender, every corner a two-unit chamfer, its spacing and the instrument names'
+ * weight; the font has capitals only, so the lowercase is drawn here on its grid, and the 1 is the font's own.
+ * About 2.6 s; any key, pad, button or encoder ends it, and the instrument's name comes up as after any start. The
+ * sound runs throughout. Only in a build with H1_INTRO (internal.h): the SMK-37's, not the FM-1's. */
+#if H1_INTRO
+#define INTRO_IN 0.2f                            /* the fade in */
+#define INTRO_FOLD 0.8f                          /* the fold starts */
+#define INTRO_FOLD_LEN 1.1f
+#define INTRO_OUT 2.25f                          /* the fade out starts */
+#define INTRO_LEN 2.6f
+#define INTRO_ADV 11.4f                          /* grid units: a letter's advance, the font's (8 + 3.4) */
+#define INTRO_ONE_INK 6.5f                       /* grid units: the font's 1 drawn, from where it is placed */
+#define IG(x, y) (uint8_t)(((x) << 4) | (y))     /* a point on the font's grid: x 0..8, y 0 (cap top)..12 (baseline)..15 */
+#define IG_UP 0xFF
+#define IG_END 0xFE
+static const uint8_t IG_H[] = {IG(0,0),IG(0,12),IG_UP,IG(0,7),IG(2,5),IG(6,5),IG(8,7),IG(8,12),IG_END};
+static const uint8_t IG_A[] = {IG(8,5),IG(8,12),IG_UP,IG(8,10),IG(6,12),IG(2,12),IG(0,10),IG(0,7),IG(2,5),IG(8,5),IG_END};
+static const uint8_t IG_N[] = {IG(0,5),IG(0,12),IG_UP,IG(0,7),IG(2,5),IG(6,5),IG(8,7),IG(8,12),IG_END};
+static const uint8_t IG_D[] = {IG(8,0),IG(8,12),IG_UP,IG(8,10),IG(6,12),IG(2,12),IG(0,10),IG(0,7),IG(2,5),IG(8,5),IG_END};
+static const uint8_t IG_Y[] = {IG(0,5),IG(0,9),IG(2,11),IG(6,11),IG(8,9),IG_UP,IG(8,5),IG(8,13),IG(6,15),IG(1,15),IG_END};
+static const uint8_t IG_DASH[] = {IG(1,8),IG(6,8),IG_END};   /* (the font's minus, at the lowercase's middle) */
+static const uint8_t *const IG_GROW[] = {IG_A, IG_N, IG_D, IG_Y, IG_DASH};   /* "andy-" */
+static const uint8_t INTRO_INK[9][3] = {         /* the site's gradient, in its order */
+    {0xC8, 0xFF, 0x4A}, {0xFF, 0xFF, 0xFF}, {0xFF, 0x60, 0x40}, {0xFF, 0xC4, 0x3C}, {0xFF, 0x48, 0xA8},
+    {0xC4, 0xA4, 0xFF}, {0xFF, 0xE8, 0xC4}, {0x80, 0xD4, 0xFF}, {0x96, 0xFF, 0xD6}};
+
+static void intro_glyph(const uint8_t *g, f32 x, f32 y, f32 u, f32 w, f32 a)   /* as g_text draws a glyph: top-left */
+{
+    f32 lx = 0.0f, ly = 0.0f;
+    int pen = 0;
+    for (; *g != IG_END; g++) {
+        f32 px, py;
+        if (*g == IG_UP) {
+            pen = 0;
+            continue;
+        }
+        px = x + (f32)(*g >> 4) * u;
+        py = y + (f32)(*g & 15) * u;
+        if (pen)
+            g_line(lx, ly, px, py, w, a);
+        lx = px;
+        ly = py;
+        pen = 1;
+    }
+}
+
+static f32 intro_ease(f32 x)                     /* CSS cubic-bezier(.65, 0, .25, 1) at x in 0..1 */
+{
+    f32 lo = 0.0f, hi = 1.0f, t = x, u;
+    int i;
+    for (i = 0; i < 16; i++) {                   /* the curve's t for this x: x(t) rises, so halve the interval */
+        u = 1.0f - t;
+        if (3.0f * u * u * t * 0.65f + 3.0f * u * t * t * 0.25f + t * t * t < x) lo = t; else hi = t;
+        t = 0.5f * (lo + hi);
+    }
+    u = 1.0f - t;
+    return 3.0f * u * t * t + t * t * t;         /* y(t), with y1 = 0 and y2 = 1 */
+}
+
+static void intro_ink(uint8_t out[3])            /* the ink now: two of the site's colours a second, mixed */
+{
+    f32 f = intro_t * 2.0f, k;
+    int i = (int)f % 9, j = (i + 1) % 9, c;
+    k = smooth01(f - (f32)(int)f);
+    for (c = 0; c < 3; c++)
+        out[c] = (uint8_t)lerpf((f32)INTRO_INK[i][c], (f32)INTRO_INK[j][c], k);
+}
+
+static APART void draw_intro(void)
+{
+    f32 t = intro_t, p = intro_ease(sat((t - INTRO_FOLD) / INTRO_FOLD_LEN));
+    f32 a = smooth01(t / INTRO_IN) * (1.0f - smooth01((t - INTRO_OUT) / (INTRO_LEN - INTRO_OUT)));
+    f32 grow = 5.0f * INTRO_ADV * (1.0f - p);    /* grid units "andy-" still takes */
+    f32 word = INTRO_ADV + grow + INTRO_ONE_INK;
+    f32 u = minf(214.0f / word, 150.0f / (INTRO_ADV + INTRO_ONE_INK));   /* (it fills the width, up to h1 150 px wide) */
+    f32 w = maxf(3.0f, 12.0f * u * 0.13f), x0 = 120.0f - 0.5f * word * u, y = 120.0f - 6.5f * u, x;
+    int i;
+    g_mode(G_MAX);
+    x = x0 + (INTRO_ADV - 5.0f * INTRO_ADV * p) * u;   /* "andy-", sliding left */
+    for (i = 0; i < 5; i++, x += INTRO_ADV * u)
+        intro_glyph(IG_GROW[i], x, y, u, w, a * (1.0f - smooth01((p - 0.3f) / 0.65f)));   /* (the h hides most of
+                                                  * it: what is left dims as the 1 closes in, so no gap opens) */
+    g_mode(G_PAINT);                             /* it passes behind the h: nothing of it left of the h's right side */
+    g_rect(0.0f, 0.0f, x0 + 8.0f * u + 0.5f * w, 240.0f, 0.0f);
+    g_mode(G_MAX);
+    intro_glyph(IG_H, x0, y, u, w, a);
+    g_text(x0 + (INTRO_ADV + grow) * u, y, "1", 12.0f * u, w, a, 0);   /* (the font's own 1, as it places it) */
+}
+
+static void intro_end(void)
+{
+    intro_t = -1.0f;
+    name_t = 0.0f;                               /* the instrument's name, as after any start */
+    force_full = 1;
+}
+
+SMALL void h1_intro(void)
+{
+    intro_t = 0.0f;
+    force_full = 1;
+}
+#else
+SMALL void h1_intro(void) {}                     /* (no opening in this build) */
+#endif
 
 /* ---- palette ---------------------------------------------------------------------------- */
 static APART void build_palette(void)
 {
     const uint8_t *ink = st.ink[st.inst];
+    uint8_t mix[3];
     f32 bright = (f32)st.glo[3] * 0.01f;
     int i;
+#if H1_INTRO
+    if (INTRO_ON) {                              /* the opening's own ink, drifting */
+        intro_ink(mix);
+        ink = mix;
+    }
+#else
+    (void)mix;
+#endif
     if (pal_key[0] == ink[0] && pal_key[1] == ink[1] && pal_key[2] == ink[2] && pal_key[3] == st.glo[3] && pal_key[4])
         return;
     pal_key[0] = ink[0]; pal_key[1] = ink[1]; pal_key[2] = ink[2]; pal_key[3] = st.glo[3]; pal_key[4] = 1;
@@ -1142,7 +1496,7 @@ static APART void build_palette(void)
 }
 
 /* ---- drawing ---------------------------------------------------------------------------- */
-static void draw_name(void)
+static APART void draw_name(void)
 {
     const char *name = insts[st.inst]->name;
     f32 t = name_t, size, w, a, y, scale;
@@ -1177,10 +1531,29 @@ static APART void draw_still(void)
     fit_text(120.0f, 146.0f, insts[st.inst]->algo[st.ip[st.inst].algo], 14.0f, 200.0f, 0.5f);
 }
 
-static void draw_hud(void)
+static APART void draw_hud(void)
 {
     const InstDef *in = insts[st.inst];
     int i;
+    if (kbank) {                                 /* KNOB BANK's FX bank: the FX page's four, as the knobs' strip */
+        for (i = 0; i < 4; i++) {
+            const ParamDef *p = page_param(PG_FX, i);
+            f32 a = st.hud ? 0.9f : 1.0f - smooth01((fx_touch[i] - 0.9f) / 0.5f);
+            f32 x0 = 8.0f + (f32)i * 58.0f, w = 50.0f;
+            f32 v = p->max > p->min ? (f32)(*page_value(PG_FX, i) - p->min) / (f32)(p->max - p->min) : 0.0f;
+            if (a <= 0.01f)
+                continue;
+            g_mode(G_PAINT);
+            g_rect(x0 - 4.0f, 0.0f, w + 8.0f, 30.0f, 0.0f);
+            g_mode(G_MAX);
+            g_dim(a);
+            g_line(x0, 7.0f, x0 + w, 7.0f, 2.0f, 0.3f);
+            g_line(x0, 7.0f, x0 + w * v, 7.0f, 4.0f, 1.0f);
+            fit_text(x0 + w * 0.5f, 15.0f, p->name, 10.0f, w, 1.0f);
+            g_dim(1.0f);
+        }
+        return;
+    }
     for (i = 0; i < 4; i++) {
         f32 a = st.hud ? 0.9f : 1.0f - smooth01((knob_touch[i] - 0.9f) / 0.5f);
         f32 x0 = 8.0f + (f32)i * 58.0f, w = 50.0f, v = vk[i];
@@ -1197,7 +1570,7 @@ static void draw_hud(void)
     }
 }
 
-static void draw_toast(void)
+static APART void draw_toast(void)
 {
     f32 a = 1.0f - smooth01((toast_t - 0.9f) / 0.35f), y = 206.0f, w;
     int i;
@@ -1244,7 +1617,7 @@ static void shade_disc(f32 cx, f32 cy, f32 r, f32 k)
  * from seven o'clock round to five, with the number inside it and whose volume it is under that:
  * GLOBAL (MASTER) or INSTRUMENT (the one in hand: EDIT held, and SELECT or MASTER). It stays up while EDIT is
  * held. The picture behind it sits back while it is up. */
-static void draw_volume(f32 dt)
+static APART void draw_volume(f32 dt)
 {
     const char *label = ring_kind == RING_INST ? "INSTRUMENT" : "GLOBAL";
     const f32 cx = 120.0f, cy = 120.0f, t0 = 0.375f, sweep = 0.75f, nsz = 30.0f, nw = 3.9f;
@@ -1298,7 +1671,7 @@ static void rsquare(f32 x, f32 y, f32 sz, f32 a)
 /* The sequencer's mark, along the very bottom. Loop: a line that fills as the loop goes round.
  * Step: one notch a step, split into bars, a little taller on the beats; a step that holds notes
  * stands up, the one sounding is brightest, and the write cursor blinks under a dot. */
-static void draw_seq_mark(void)
+static APART void draw_seq_mark(void)
 {
     int s = seq.loop_state, i, n, pb, show;
     f32 gap, pitch, w, x;
@@ -1356,7 +1729,7 @@ static void draw_seq_mark(void)
     }
 }
 
-static void draw_page(void)
+static APART void draw_page(void)
 {
     const PageDef *pd = &pages[page];
     char buf[28];
@@ -1364,7 +1737,7 @@ static void draw_page(void)
     f32 intro = ease_out(page_t / 0.22f);
     g_text(12.0f, 14.0f, pd->title, 22.0f, 3.0f, 1.0f, 0);
     if (page == PG_GLO) {                        /* what holding this page's button does */
-        put_s(put_s(buf, "HOLD GLO: "), O_CLICK[st.seq[5] < 3 ? st.seq[5] : 0]);
+        put_s(put_s(buf, "HOLD " H1_GLO_NAME ": "), O_CLICK[st.seq[5] < 3 ? st.seq[5] : 0]);
         g_text(13.0f, 43.0f, buf, 8.0f, 1.0f, 0.5f * intro, 0);
     }
     if (page == PG_SEQ) {
@@ -1374,9 +1747,9 @@ static void draw_page(void)
         f32 wd[4], total = 0.0f, off, x;
         int nh = st.seq[6] ? 4 : 3;
         hint[0] = "HOLD SEQ: LOOP / STEP";
-        hint[1] = st.seq[6] ? "SEQ + REC: LAYERS ON" : "SEQ + REC: LAYERS OFF";
-        hint[2] = st.seq[6] ? "HOLD REC: CLEAR PART, THEN ALL" : "HOLD REC: CLEAR";
-        hint[3] = "NEW INSTRUMENT, REC: A NEW LAYER";
+        hint[1] = st.seq[6] ? "SEQ + " H1_REC_NAME ": LAYERS ON" : "SEQ + " H1_REC_NAME ": LAYERS OFF";
+        hint[2] = st.seq[6] ? "HOLD " H1_REC_NAME ": CLEAR PART, THEN ALL" : "HOLD " H1_REC_NAME ": CLEAR";
+        hint[3] = "NEW INSTRUMENT, " H1_REC_NAME ": A NEW LAYER";
         for (i = 0; i < nh; i++) {
             wd[i] = g_text_w(hint[i], 8.0f) + 22.0f;
             total += wd[i];
@@ -1476,9 +1849,12 @@ void ui_frame(uint32_t now_ms)
         spring(&vk[i], &vkv[i], vis.k[i], 32.0f, dt);
         vis.k[i] = sat(vk[i]);
         knob_touch[i] += dt;
+        fx_touch[i] += dt;
     }
     vis.t = tsec;
     vis.dt = dt;
+    vis.key_lo = (f32)(53 + panel_lo);
+    vis.key_hi = (f32)(53 + panel_hi);
     vis.rng = &vrng;
     vis.algo = st.ip[st.inst].algo;
     vis.algo_t = sat(vis.algo_t + dt / 0.4f);
@@ -1488,12 +1864,27 @@ void ui_frame(uint32_t now_ms)
     vol_t += dt;
     ring_t += dt;
     ring_up += dt;
+#if H1_INTRO
+    if (INTRO_ON) {                              /* the opening: the instrument's name waits for its end */
+        intro_t += dt;
+        if (intro_t >= INTRO_LEN)
+            intro_end();
+        else
+            name_t = 0.0f;
+    }
+#endif
 
     build_palette();
     g_clear();
     g_mode(G_MAX);
     g_dim(1.0f);
     g_origin(0.0f, 0.0f);
+#if H1_INTRO
+    if (INTRO_ON) {
+        draw_intro();
+        draw_toast();                            /* (a word from the port still shows) */
+    } else
+#endif
     if (page == PG_HOME) {
         /* the art sits back while the name is up, then comes forward */
         g_dim(name_t < 0.55f ? 0.3f : 0.3f + 0.7f * smooth01((name_t - 0.55f) / 0.4f));
@@ -1516,8 +1907,10 @@ void ui_frame(uint32_t now_ms)
     if (layview_on())
         draw_layview();
     draw_volume(dt);
-    vis.fresh = 0;
-    vis.enter += dt;
+    if (!INTRO_ON) {                             /* (the picture has not been drawn yet during the opening) */
+        vis.fresh = 0;
+        vis.enter += dt;
+    }
 }
 
 SMALL void ui_init(void)
@@ -1673,6 +2066,8 @@ const uint16_t *h1_palette(void) { return pal; }
 uint32_t h1_key_leds(void)
 {
     uint32_t m;
+    if (writing())                               /* WRITE: the vowels lit, and the space */
+        return 1u << 0 | 1u << 4 | 1u << 8 | 1u << 14 | 1u << 20 | 1u << 26;
     /* The sequencer has the keys on the SEQ page and while steps are written; elsewhere they show what
      * sounds, as they do while playing alone (#49). SETUP's LEDS SEQ: the sequencer has them while it runs. */
     if (layview_on())
@@ -1700,7 +2095,7 @@ uint32_t h1_button_leds(void)
         m |= 1u << PAGE_BTN[page];
     if (st.ip[st.inst].arp[0] && (page == PG_ARP || vis.beat < 0.25f))
         m |= 1u << H1_BTN_ARP;
-    if (st.hud) m |= 1u << H1_BTN_EDIT;
+    if (st.hud || (writing() && blink)) m |= 1u << H1_BTN_EDIT;
     if (st.keys[3]) m |= 1u << H1_BTN_SEL;
     if (s == LOOP_PLAY || s == LOOP_DUB || s == LOOP_REC) m |= 1u << H1_BTN_PLAY;
     if (s == LOOP_REC || s == LOOP_DUB || (s == LOOP_ARMED && blink)) m |= 1u << H1_BTN_REC;
