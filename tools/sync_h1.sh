@@ -18,7 +18,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 UPSTREAM=${H1_UPSTREAM:-https://github.com/jakehandy/h1}
-KEEP_OURS="README.md docs/RELEASE-CHECKLIST.md"   # the Elite's own, in place of h1's FM-1 ones
+KEEP_OURS="README.md docs/RELEASE-CHECKLIST.md fmhub.json tools/hub_card.py docs/img/hub-card.webp"   # the Elite's own, in place of h1's FM-1 ones
 push=0 test=1
 for a in "$@"; do
     case "$a" in

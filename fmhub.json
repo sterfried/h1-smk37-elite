@@ -1,0 +1,18 @@
+{
+  "what": "Jake Handy's h1, ported to the SMK-37 Elite: eighteen instruments, each a full-screen animated picture you play, with eight algorithms and four live knobs each. A loop recorder with layers, a step sequencer on the pads, faders, wheels and pedal. Only tested on the Elite.",
+  "author": "sterfried, from h1 by Jake Handy",
+  "kinds": [
+    "synth"
+  ],
+  "devices": [
+    "m-vave-smk-37-elite"
+  ],
+  "cheat": "https://github.com/sterfried/h1-smk37-elite#controls",
+  "image": "docs/img/hub-card.webp",
+  "sounds": "CC0: Karoryfer Samples, Versilian VCSL, sfzinstruments and Discord SFZ GM Bank libraries, credited in docs/SAMPLES.md",
+  "color": "#FF4628",
+  "smk37": {
+    "install": "https://github.com/sterfried/h1-smk37-elite#install",
+    "guide": "https://github.com/sterfried/h1-smk37-elite#controls"
+  }
+}

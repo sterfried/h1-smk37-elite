@@ -267,6 +267,8 @@ tests/   the device app in fm1-base's simulated SMK-37 Elite, the core's own tes
 - `sh tests/run_fuzz.sh` is the crash hunt: the core under the compiler's address and undefined-behaviour checkers,
   fed any saved state and any panel input.
 - The chip's second core renders half the voices. `FM1B_CPU2=0 ./build.sh` builds the firmware without it.
+- `fmhub.json` is the card for The Firmware Hub (the SMK-37 Elite's); its picture, `docs/img/hub-card.webp`, comes
+  from `python3 tools/hub_card.py`.
 - CI (`.github/workflows/ci.yml`) runs the tests and the crash hunt and builds the firmware on every push and pull
   request. A tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds, tests, attests and publishes the
   release: go through [docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md) first.

@@ -82,9 +82,10 @@ a pull request to review:
   tests on the SMK-37 Elite, opens a pull request and starts CI on it (the firmware build). Merge it when it is
   green. When h1 has nothing new, it does nothing.
 - **What it settles by itself:** h1 is the FM-1's, so this repo removed what is only the FM-1's (the browser
-  simulator's rfm1 port, its tools and `dist/h1.rfm1`) and wrote its own `README.md` and
-  `docs/RELEASE-CHECKLIST.md` in place of h1's. When h1 changes a removed file, it stays removed; when h1 changes its
-  README or release checklist, this repo's are kept (`KEEP_OURS` in `tools/sync_h1.sh`). Read h1's change in the
+  simulator's rfm1 port, its tools and `dist/h1.rfm1`) and wrote its own `README.md`,
+  `docs/RELEASE-CHECKLIST.md` and Firmware Hub card (`fmhub.json`, `tools/hub_card.py`, `docs/img/hub-card.webp`)
+  in place of h1's. When h1 changes a removed file, it stays removed; when h1 changes any
+  of those, this repo's are kept (`KEEP_OURS` in `tools/sync_h1.sh`). Read h1's change in the
   pull request for news worth bringing into the README by hand, such as a new instrument.
 - **When it needs a hand:** any other conflict with the port's own changes, or an update to h1's own workflow files
   (which the workflow's token may not push), opens an issue instead. On a clone:
