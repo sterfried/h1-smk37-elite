@@ -53,5 +53,3 @@ every button and encoder and all 37 keys working. BLAB and GABBA played on the u
       the changelog, builds `h1-smk37-elite-X.Y.Z.fwsc`, runs the tests, attests the package and publishes the
       release.
 - [ ] Download the published package and check it against `SHA256SUMS`.
-- [ ] Put that package in `docs/try/` (the old one out) and point the README's two emulator links at it: fm1-emu's
-      `?package=` loads only from a site with CORS (raw.githubusercontent.com), not from a release download.
