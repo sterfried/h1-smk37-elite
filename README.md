@@ -10,6 +10,10 @@ The Pro and the MKE-P37 are the same hardware under other identities, but nothin
 released for them. For the FM-1, use h1 itself. h1's updates come into this repo by pull request
 ([h1's updates](#h1s-updates)).
 
+**Try it in your browser:** [h1 0.4.1 on the emulated SMK-37](https://joakimeriksson.github.io/fm1-emu/smk37/?package=https://raw.githubusercontent.com/sterfried/h1-smk37-elite/main/docs/try/h1-smk37-elite-0.4.1.fwsc&name=h1%20for%20SMK-37%20Elite%200.4.1) (Joakim Eriksson's
+[fm1-emu](https://github.com/joakimeriksson/fm1-emu): the release's own package, unchanged, on an emulated SMK-37) ·
+**Download:** [Releases](https://github.com/sterfried/h1-smk37-elite/releases/latest) · **Install:** [below](#install)
+
 > **Early.** It has run on one SMK-37 Elite so far: sound, screen, every button and encoder, and all 37 keys work.
 > The pads as steps, the faders, the bank buttons, the wheels and the pedal pass the tests on the simulated
 > SMK-37, but are new on a unit. Back up first, and read [Known gaps](#known-gaps) before you install.
@@ -96,7 +100,9 @@ kick puts the DJ's fist up and flashes the screen, which shows the wave that is 
 > there is gone. h1 is community firmware with no warranty, and has nothing to do with M-VAVE.
 
 Download `h1-smk37-elite-X.Y.Z.fwsc` from [Releases](https://github.com/sterfried/h1-smk37-elite/releases) (or
-build it: [For developers](#for-developers)). Then, from a clone of this repo (`git clone --recurse-submodules`),
+build it: [For developers](#for-developers)). To try it first, [play it in the emulator](https://joakimeriksson.github.io/fm1-emu/smk37/?package=https://raw.githubusercontent.com/sterfried/h1-smk37-elite/main/docs/try/h1-smk37-elite-0.4.1.fwsc&name=h1%20for%20SMK-37%20Elite%200.4.1): `docs/try/` keeps
+a copy of the release's package for it (byte for byte the release's, see its `SHA256SUMS`), because the emulator
+can only load a package from a site that allows it (raw.githubusercontent.com does, release downloads don't). Then, from a clone of this repo (`git clone --recurse-submodules`),
 with the Elite connected over a USB cable that carries data:
 
 ```
